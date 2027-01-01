@@ -21,6 +21,10 @@ jobs:
           git clone --depth 1 https://github.com/UniXNU/UniXNU-sheng.git sheng
           git -C sheng submodule update --init --depth 1 drivers/Ath12kWifi
 
+      - name: Fetch locked Ath12kWifi + wpa_supplicant sources
+        run: |
+          python3 sheng/drivers/Ath12kWifi/tools/fetch-sources.py
+
       - name: Build unixnu-wpa_supplicant (arm64e, 4K pagesize)
         run: |
           mkdir -p stage/bin stage/etc/wifi stage/Library/LaunchDaemons stage/Library/Audio/Plug-Ins/HAL stage/Applications
