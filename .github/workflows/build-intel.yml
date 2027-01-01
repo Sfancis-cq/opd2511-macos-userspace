@@ -1,0 +1,125 @@
+name: Build OPD2511 macOS Userspace (Intel Cross-Compile)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build-intel.yml'
+  workflow_dispatch:
+
+jobs:
+  build-userspace-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - name: Check toolchain
+        run: |
+          xcode-select -p
+          xcrun --show-sdk-version
+          clang --version
+          python3 --version
+
+      - name: Clone UniXNU-sheng + Ath12kWifi
+        run: |
+          git clone --depth 1 https://github.com/UniXNU/UniXNU-sheng.git sheng
+          git -C sheng submodule update --init --depth 1 drivers/Ath12kWifi
+
+      - name: Fetch locked Ath12kWifi + wpa_supplicant sources
+        run: |
+          python3 sheng/drivers/Ath12kWifi/tools/fetch-sources.py
+
+      - name: Build unixnu-wpa_supplicant (arm64e, 4K pagesize)
+        run: |
+          mkdir -p stage/bin stage/etc/wifi stage/Library/LaunchDaemons stage/Library/Audio/Plug-Ins/HAL stage/Applications
+          sed -i '' 's/arm64e-apple-macos27.0/arm64e-apple-macos15.0/g' sheng/drivers/Ath12kWifi/tools/build-supplicant.py
+          python3 sheng/drivers/Ath12kWifi/tools/build-supplicant.py --target macos
+          cp sheng/drivers/Ath12kWifi/out/wpa-macos/bin/wpa_supplicant stage/bin/unixnu-wpa_supplicant
+          chmod 0755 stage/bin/unixnu-wpa_supplicant
+          file stage/bin/unixnu-wpa_supplicant
+          python3 - << 'PY'
+          import plistlib, re, subprocess
+          from pathlib import Path
+          ent = Path("entitlements.plist")
+          ent.write_bytes(plistlib.dumps({}))
+          binary = Path("stage/bin/unixnu-wpa_supplicant")
+          subprocess.run([
+              "codesign", "--force", "--sign", "-", "--pagesize", "4096",
+              "--identifier", "org.unixnu.wifi.supplicant",
+              "--entitlements", str(ent), str(binary)
+          ], check=True)
+          subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True)
+          detail = subprocess.run(["codesign", "--display", "--verbose=4", str(binary)],
+                                  check=True, capture_output=True, text=True).stderr
+          cdhash = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M).group(1)
+          print("WIFI_SUPPLICANT_CDHASH=", cdhash)
+          Path("wifi_cdhash.txt").write_text(cdhash + "\n")
+          Path("stage/etc/wifi/wpa_supplicant.conf").write_text(
+              "# Networks arrive from the native Wi-Fi control channel.\nap_scan=1\n"
+          )
+          job = {
+              "Label": "org.unixnu.wifi.supplicant",
+              "ProgramArguments": [
+                  "/private/var/ngpu/bin/unixnu-wpa_supplicant",
+                  "-Dsheng", "-ien0",
+                  "-c/private/var/ngpu/etc/wifi/wpa_supplicant.conf",
+                  "-q", "-s"
+              ],
+              "RunAtLoad": True,
+              "KeepAlive": True,
+              "ThrottleInterval": 3,
+              "UserName": "root",
+              "Umask": 0o77,
+              "ProcessType": "Interactive",
+          }
+          Path("stage/Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist").write_bytes(
+              plistlib.dumps(job, fmt=plistlib.FMT_XML)
+          )
+          PY
+
+      - name: Build ShengAudio.driver HAL (arm64e, 4K pagesize)
+        run: |
+          UNIXNU_PAGE_SIZE=4096 python3 sheng/scripts/build-sheng-audio-hal.py "$PWD/out_audio" arm64e-apple-macos15.0
+          cp -a out_audio/ShengAudio.driver stage/Library/Audio/Plug-Ins/HAL/ShengAudio.driver
+          file stage/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Contents/MacOS/ShengAudio
+          cat out_audio/trust.json
+
+      - name: Build optional OPD2511 PadTools (4K pagesize)
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/ly666hhh/Mac27-for-OPPOpad5pro.git mac27
+          chmod +x mac27/tools/pad_tools/build_pad_tools.sh
+          ./mac27/tools/pad_tools/build_pad_tools.sh "$PWD/out_padtools"
+          for app in PadMonitor.app PadFpsHud.app PadAudio.app; do
+            if [ -d "out_padtools/$app" ]; then
+              codesign --force --sign - --pagesize 4096 "out_padtools/$app"
+              cp -a "out_padtools/$app" "stage/Applications/$app"
+            fi
+          done
+
+      - name: Collect CDHashes and package tarball
+        run: |
+          python3 - << 'PY'
+          import json, re, subprocess
+          from pathlib import Path
+          hashes = {}
+          hashes["unixnu-wpa_supplicant"] = Path("wifi_cdhash.txt").read_text().strip()
+          hashes["ShengAudio.driver"] = json.loads(Path("out_audio/trust.json").read_text())["cdhash"]
+          for app in sorted(Path("stage/Applications").glob("*.app")):
+              detail = subprocess.run(["codesign", "--display", "--verbose=4", str(app)],
+                                      check=True, capture_output=True, text=True).stderr
+              m = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M)
+              if m:
+                  hashes[app.name] = m.group(1)
+          Path("stage/cdhashes.json").write_text(json.dumps(hashes, indent=2) + "\n")
+          print(json.dumps(hashes, indent=2))
+          PY
+          mkdir -p artifact
+          tar -czf artifact/opd2511-userspace-addon.tar.gz -C stage .
+          cp stage/cdhashes.json artifact/cdhashes.json
+          ls -lh artifact/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2511-userspace-addon
+          path: artifact/
+          retention-days: 14
