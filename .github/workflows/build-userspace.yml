@@ -6,7 +6,7 @@ on:
 
 jobs:
   build-userspace:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - name: Check toolchain
@@ -21,9 +21,10 @@ jobs:
           git clone --depth 1 https://github.com/UniXNU/UniXNU-sheng.git sheng
           git -C sheng submodule update --init --depth 1 drivers/Ath12kWifi
 
-      - name: Build unixnu-wpa_supplicant (macos27, 4K pagesize)
+      - name: Build unixnu-wpa_supplicant (arm64e, 4K pagesize)
         run: |
           mkdir -p stage/bin stage/etc/wifi stage/Library/LaunchDaemons stage/Library/Audio/Plug-Ins/HAL stage/Applications
+          sed -i '' 's/arm64e-apple-macos27.0/arm64e-apple-macos15.0/g' sheng/drivers/Ath12kWifi/tools/build-supplicant.py
           python3 sheng/drivers/Ath12kWifi/tools/build-supplicant.py --target macos
           cp sheng/drivers/Ath12kWifi/out/wpa-macos/bin/wpa_supplicant stage/bin/unixnu-wpa_supplicant
           chmod 0755 stage/bin/unixnu-wpa_supplicant
@@ -67,9 +68,9 @@ jobs:
           )
           PY
 
-      - name: Build ShengAudio.driver HAL (macos27, 4K pagesize)
+      - name: Build ShengAudio.driver HAL (arm64e, 4K pagesize)
         run: |
-          UNIXNU_PAGE_SIZE=4096 python3 sheng/scripts/build-sheng-audio-hal.py "$PWD/out_audio" arm64e-apple-macos27.0
+          UNIXNU_PAGE_SIZE=4096 python3 sheng/scripts/build-sheng-audio-hal.py "$PWD/out_audio" arm64e-apple-macos15.0
           cp -a out_audio/ShengAudio.driver stage/Library/Audio/Plug-Ins/HAL/ShengAudio.driver
           cat out_audio/trust.json
 
